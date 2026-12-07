@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.1
+
+### Patch Changes
+
+- [#12](https://github.com/marko-js/express/pull/12) [`4e636e8`](https://github.com/marko-js/express/commit/4e636e8d24ef419434f405147d6e41dbdf995552) Thanks [@DylanPiercey](https://github.com/DylanPiercey)! - Bump Marko peerDependency range.
+
 ## 2.1.0
 
 ### Minor Changes
