@@ -1,4 +1,5 @@
 import type { AddressInfo } from "net";
+import { constants, createGunzip } from "zlib";
 import type { Express } from "express";
 import express from "express";
 import compression from "compression";
@@ -297,34 +298,48 @@ const redirectPattern = /location\.href="([^"]+)"/;
 async function fetchHtml(app: Express) {
   const server = app.listen();
   await new Promise((resolve) => server.once("listening", resolve));
-  const result = await fetchHelper(server, "/");
-  await new Promise((resolve) => server.close(resolve));
-  return result;
+  try {
+    return await fetchHelper(server, "/");
+  } finally {
+    // Close even when the fetch fails, or the open server keeps jest running.
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 async function fetchHelper(
   server: ReturnType<Express["listen"]>,
   path: string
 ): Promise<{ res: Response; html: string }> {
+  // A midstream redirect closes the connection before the response ends.
+  // node-fetch then destroys its own gunzip stream, dropping output it has
+  // not produced yet, so decompress here and keep what arrived.
   const res = await fetch(
-    `http://localhost:${(server.address() as AddressInfo).port}${path}`
+    `http://localhost:${(server.address() as AddressInfo).port}${path}`,
+    { compress: false, headers: { "Accept-Encoding": "gzip" } }
   );
-
+  const raw = res.body!;
+  const gunzip =
+    res.headers.get("Content-Encoding") === "gzip"
+      ? createGunzip({ finishFlush: constants.Z_SYNC_FLUSH })
+      : undefined;
+  let error: Error | undefined;
   let html = "";
 
-  for await (const chunk of res.body!) {
-    const match = redirectPattern.exec(chunk.toString());
-    if (match) {
-      let error: Error;
-      try {
-        await res.text();
-      } catch (e) {
-        error = e as Error;
-      }
-      expect(error!.message).toMatch("Premature close");
-      return fetchHelper(server, match[1]);
-    }
-    html += chunk;
+  await new Promise((resolve) => {
+    raw.once("error", (e) => {
+      error = e;
+      gunzip?.end();
+    });
+    (gunzip ? raw.pipe(gunzip) : raw)
+      .on("data", (chunk) => (html += chunk))
+      .once("close", resolve);
+  });
+
+  const match = redirectPattern.exec(html);
+  if (match) {
+    expect(error?.message).toMatch("Premature close");
+    return fetchHelper(server, match[1]);
   }
 
   return { res, html };
